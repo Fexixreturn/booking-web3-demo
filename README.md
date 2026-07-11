@@ -38,3 +38,16 @@ all authorization derives from current NFT ownership rather than stored guest
 addresses — which is what makes the passes safely transferable. The backend is
 deliberately stateless: the chain is the single source of truth and FastAPI is
 just a typed HTTP view over it.
+
+### Scope notes (demo simplifications)
+
+- **Cancellation is a full refund** before check-in. That makes the escrow math
+  provably value-conserving, but leaves an inventory-lock griefing vector (book
+  a rival's slots, cancel just before check-in, pay only gas). Production adds a
+  cancellation-fee schedule; out of scope here on purpose.
+- **Escrow assumes a standard ERC-20.** Fee-on-transfer and rebasing tokens
+  would break the `amount == received` assumption and are not supported.
+- **`verifyStay` attests pass ownership, not live occupancy** — it is true
+  whenever the holder owns an active pass, including before check-in and after
+  check-out (until `settle`). Add a `block.timestamp` window check if you need
+  "is this guest here *right now*".

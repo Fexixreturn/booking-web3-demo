@@ -87,6 +87,40 @@ contract BookingRegistryTest is Test {
         vm.stopPrank();
     }
 
+    function test_RevertWhen_OverlappingBooking_EndInsideAndEnclosing() public {
+        _book(); // occupies [checkIn, checkOut)
+
+        token.mint(other, 10 * PRICE);
+        vm.startPrank(other);
+        token.approve(address(registry), type(uint256).max);
+
+        // new stay ends inside the existing window (starts before, ends mid-stay)
+        vm.expectRevert(BookingRegistry.SlotTaken.selector);
+        registry.book(roomId, checkIn - 1 days, checkIn + 1 hours);
+
+        // new stay fully encloses the existing window
+        vm.expectRevert(BookingRegistry.SlotTaken.selector);
+        registry.book(roomId, checkIn - 1 days, checkOut + 1 days);
+        vm.stopPrank();
+    }
+
+    function test_RevertWhen_CheckInInPast() public {
+        vm.prank(guest);
+        vm.expectRevert(BookingRegistry.InvalidStayWindow.selector);
+        registry.book(roomId, uint64(block.timestamp - 1), checkOut);
+    }
+
+    function test_RevertWhen_InvertedOrZeroWindow() public {
+        vm.startPrank(guest);
+        // checkIn > checkOut
+        vm.expectRevert(BookingRegistry.InvalidStayWindow.selector);
+        registry.book(roomId, checkOut, checkIn);
+        // checkIn == checkOut (zero-length stay)
+        vm.expectRevert(BookingRegistry.InvalidStayWindow.selector);
+        registry.book(roomId, checkIn, checkIn);
+        vm.stopPrank();
+    }
+
     function test_AdjacentBookingAllowed() public {
         _book();
         vm.prank(guest);

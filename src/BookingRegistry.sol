@@ -56,6 +56,8 @@ contract BookingRegistry is ERC721 {
     event Cancelled(uint256 indexed bookingId, address indexed refundee, uint256 amount);
     event Settled(uint256 indexed bookingId, address indexed provider, uint256 amount);
 
+    /// @dev Assumes a standard ERC-20; fee-on-transfer / rebasing tokens break the
+    ///      escrowed `amount == received` invariant and are unsupported.
     IERC20 public immutable paymentToken;
 
     uint256 public nextRoomId = 1;
@@ -92,8 +94,10 @@ contract BookingRegistry is ERC721 {
         if (!room.active) revert RoomInactive();
         if (checkIn >= checkOut || checkIn < block.timestamp) revert InvalidStayWindow();
 
-        // ponytail: O(n) scan over a room's bookings; move to an interval tree /
-        // per-night bitmap if a single room ever accumulates thousands of stays.
+        // ponytail: O(n) scan over a room's LIVE bookings (cancel/settle prune the
+        // array, so this stays bounded by concurrent active stays, not lifetime
+        // volume); move to an interval tree / per-night bitmap only if a single
+        // room ever holds thousands of *simultaneous* active stays.
         uint256[] storage ids = _roomBookings[roomId];
         for (uint256 i = 0; i < ids.length; i++) {
             Booking storage prior = bookings[ids[i]];
@@ -114,14 +118,16 @@ contract BookingRegistry is ERC721 {
     }
 
     /// @notice On-chain proof that `who` currently owns the stay (holds its StayPass).
-    /// @dev Non-view so it emits an auditable StayVerified event; use eth_call for a
-    ///      free read — the return value is the same either way.
+    /// @dev Attests pass ownership of an active booking, NOT live occupancy: true
+    ///      before check-in and after check-out (until settle). Non-view so it emits
+    ///      an auditable StayVerified event; use eth_call for a free read — same return.
     function verifyStay(uint256 bookingId, address who) external returns (bool valid) {
         valid = bookings[bookingId].status == Status.Active && _ownerOf(bookingId) == who;
         emit StayVerified(bookingId, who, valid);
     }
 
     /// @notice Current pass holder cancels before check-in: pass burns, tokens refund to them.
+    /// @dev Full refund by design (demo); production would keep a cancellation fee.
     function cancel(uint256 bookingId) external {
         Booking storage b = bookings[bookingId];
         if (b.status != Status.Active) revert BookingNotActive();
@@ -129,6 +135,7 @@ contract BookingRegistry is ERC721 {
         if (block.timestamp >= b.checkIn) revert TooLateToCancel();
 
         b.status = Status.Cancelled;
+        _removeRoomBooking(b.roomId, bookingId);
         _burn(bookingId);
         paymentToken.safeTransfer(msg.sender, b.amount);
 
@@ -142,9 +149,23 @@ contract BookingRegistry is ERC721 {
         if (block.timestamp < b.checkOut) revert StayNotOver();
 
         b.status = Status.Settled;
+        _removeRoomBooking(b.roomId, bookingId);
         address provider = rooms[b.roomId].provider;
         paymentToken.safeTransfer(provider, b.amount);
 
         emit Settled(bookingId, provider, b.amount);
+    }
+
+    /// @dev Swap-remove a now-inactive booking from its room's overlap-scan list,
+    ///      keeping book()'s loop bounded by concurrent active stays.
+    function _removeRoomBooking(uint256 roomId, uint256 bookingId) internal {
+        uint256[] storage ids = _roomBookings[roomId];
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (ids[i] == bookingId) {
+                ids[i] = ids[ids.length - 1];
+                ids.pop();
+                return;
+            }
+        }
     }
 }
